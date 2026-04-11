@@ -1,0 +1,78 @@
+# REST Client (VS Code / JetBrains): click "Send Request" above each request.
+# @base — default local server; override in environment or edit below.
+
+@base = http://localhost:8080
+@room = general
+@userId = 00000000-0000-0000-0000-000000000001
+
+###
+# @name healthLive
+GET {{base}}/health/live
+
+###
+# @name healthReady
+GET {{base}}/health/ready
+
+###
+# @name prometheusMetrics
+GET {{base}}/metrics
+
+###
+# Users
+###
+
+###
+# @name createUser
+POST {{base}}/api/v1/users
+Content-Type: application/json
+
+{
+  "email": "ada@example.com",
+  "name": "Ada Lovelace"
+}
+
+###
+# @name listUsers
+GET {{base}}/api/v1/users
+
+###
+# @name listUsersPaged
+GET {{base}}/api/v1/users?page=1&limit=10
+
+###
+# @name getUser
+# Replace @userId with a real UUID from createUser / listUsers response.
+GET {{base}}/api/v1/users/{{userId}}
+
+###
+# Chat (HTTP)
+###
+
+###
+# @name roomHistory
+GET {{base}}/api/v1/chat/rooms/{{room}}/history
+
+###
+# @name roomHistoryLimited
+GET {{base}}/api/v1/chat/rooms/{{room}}/history?limit=20
+
+###
+# @name roomStats
+GET {{base}}/api/v1/chat/rooms/{{room}}/stats
+
+###
+# Presence
+###
+
+###
+# @name presenceAllUsers
+GET {{base}}/api/v1/chat/presence/users
+
+###
+# @name presenceUserById
+# Use a WebSocket client UUID from presenceAllUsers (hub assigns on join).
+GET {{base}}/api/v1/chat/presence/users/{{userId}}
+
+###
+# @name presenceRoomUsers
+GET {{base}}/api/v1/chat/presence/rooms/{{room}}/users
