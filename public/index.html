@@ -1,0 +1,217 @@
+<!-- File: public/index.html -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chat Test Client</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .chat-box {
+            height: 400px;
+            overflow-y: auto;
+            border: 1px solid #ddd;
+            padding: 10px;
+            margin-bottom: 15px;
+            background: #fafafa;
+        }
+        .message {
+            margin-bottom: 8px;
+            padding: 8px 12px;
+            border-radius: 4px;
+            display: inline-block;
+            max-width: 80%;
+        }
+        .message.me {
+            background-color: #e3f2fd;
+            margin-left: auto;
+        }
+        .message.other {
+            background-color: #fff3e0;
+        }
+        .message.system {
+            background-color: #ffebee;
+            color: #c62828;
+            font-style: italic;
+            width: 100%;
+        }
+        input[type="text"] {
+            width: calc(100% - 100px);
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+        button {
+            padding: 10px 20px;
+            background: #2196F3;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button:hover {
+            background: #1976D2;
+        }
+        .status-bar {
+            padding: 10px;
+            background: #e0e0e0;
+            border-radius: 4px;
+            margin-bottom: 15px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .online-count {
+            color: green;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🗨️ Real-Time Chat Test</h1>
+
+        <div class="status-bar">
+            <span>Connected: <span id="connection-status">disconnected</span></span>
+            <span>Active Users: <span id="online-count" class="online-count">0</span></span>
+        </div>
+
+        <div style="margin-bottom: 15px;">
+            <input type="text" id="username" placeholder="Your Name" value="User">
+            <select id="room-select" style="padding: 10px; border-radius: 4px; margin-left: 10px;">
+                <option value="general">General</option>
+                <option value="tech">Tech Talk</option>
+                <option value="random">Random</option>
+            </select>
+        </div>
+
+        <div class="chat-box" id="messages"></div>
+
+        <input type="text" id="message-input" placeholder="Type a message..." autocomplete="off">
+        <button onclick="sendMessage()">Send</button>
+    </div>
+
+    <script>
+        const wsUrl = `ws://${location.host}/ws/${document.getElementById('room-select').value}`;
+        let socket = null;
+        let reconnectInterval = null;
+
+        function connect() {
+            socket = new WebSocket(wsUrl);
+
+            socket.onopen = () => {
+                document.getElementById('connection-status').textContent = 'connected';
+                document.getElementById('connection-status').style.color = 'green';
+                console.log('WebSocket connected');
+                clearTimeout(reconnectInterval);
+            };
+
+            socket.onclose = () => {
+                document.getElementById('connection-status').textContent = 'disconnected';
+                document.getElementById('connection-status').style.color = 'red';
+                console.log('WebSocket disconnected, reconnecting...');
+
+                reconnectInterval = setTimeout(connect, 3000);
+            };
+
+            socket.onmessage = (event) => {
+                const msg = JSON.parse(event.data);
+                appendMessage(msg);
+
+                // Refresh online count every 10 seconds
+                if (msg.room_id) {
+                    fetch(`/api/v1/chat/rooms/${msg.room_id}/stats`)
+                        .then(res => res.json())
+                        .then(data => {
+                            document.getElementById('online-count').textContent = data.active_users || 0;
+                        });
+                }
+            };
+
+            socket.onerror = (error) => {
+                console.error('WebSocket error:', error);
+            };
+        }
+
+        function sendMessage() {
+            const username = document.getElementById('username').value || 'Anonymous';
+            const message = document.getElementById('message-input').value.trim();
+            const room = document.getElementById('room-select').value;
+
+            if (!message) return;
+
+            const payload = {
+                room_id: room,
+                message: message,
+                username: username
+            };
+
+            if (socket && socket.readyState === WebSocket.OPEN) {
+                socket.send(JSON.stringify(payload));
+                document.getElementById('message-input').value = '';
+            }
+        }
+
+        function appendMessage(msg) {
+            const chatBox = document.getElementById('messages');
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${msg.username === document.getElementById('username').value ? 'me' : 'other'}`;
+
+            const timestamp = new Date(msg.created_at).toLocaleTimeString();
+            messageDiv.innerHTML = `<strong>${escapeHtml(msg.username)}</strong>: ${escapeHtml(msg.message)}<br><small>${timestamp}</small>`;
+
+            chatBox.appendChild(messageDiv);
+            chatBox.scrollTop = chatBox.scrollHeight;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // Handle room change
+        document.getElementById('room-select').addEventListener('change', (e) => {
+            const newRoom = e.target.value;
+            if (socket && socket.readyState === WebSocket.OPEN) {
+                socket.close();
+            }
+            setTimeout(() => {
+                connect();
+            }, 100);
+        });
+
+        // Handle Enter key
+        document.getElementById('message-input').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                sendMessage();
+            }
+        });
+
+        // Auto-refresh online count
+        setInterval(() => {
+            const room = document.getElementById('room-select').value;
+            fetch(`/api/v1/chat/rooms/${room}/stats`)
+                .then(res => res.json())
+                .then(data => {
+                    document.getElementById('online-count').textContent = data.active_users || 0;
+                });
+        }, 5000);
+
+        // Start connection
+        connect();
+    </script>
+</body>
+</html>

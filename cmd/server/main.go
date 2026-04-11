@@ -101,8 +101,8 @@ func main() {
 	defer wsHub.Stop()
 
 	wsHandler := handler.NewWSHandler(wsHub, logger, metrics)
-
-	router := setupRouter(cfg, logger, metrics, health, api, wsHandler)
+	presenceHandler := handler.NewPresenceHandler(wsHub, logger, metrics)
+	router := setupRouter(cfg, logger, metrics, health, api, wsHandler, presenceHandler)
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Server.Port),
 		Handler:           router,
@@ -140,6 +140,7 @@ func setupRouter(
 	health *handler.HealthHandler,
 	api *handler.APIHandler,
 	ws *handler.WSHandler,
+	presenceHandler *handler.PresenceHandler,
 ) *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(middleware.RealIP)
@@ -176,11 +177,16 @@ func setupRouter(
 	r.Route("/api/v1/chat", func(chat chi.Router) {
 		chat.Get("/rooms/{room}/history", ws.GetRoomHistory)
 		chat.Get("/rooms/{room}/stats", ws.GetRoomStats)
+		chat.Get("/presence/users/{id}", presenceHandler.GetUserPresence)
+		chat.Get("/presence/rooms/{room}/users", presenceHandler.RoomPresence)
+		chat.Get("/presence/users", presenceHandler.GetAllActiveUsers)
 	})
 	r.Route("/api/v1", func(ar chi.Router) {
 		ar.Post("/users", api.CreateUser)
 		ar.Get("/users/{id}", api.GetUser)
 		ar.Get("/users", api.ListUsers)
 	})
+	fileServer := http.FileServer(http.Dir("./public"))
+	r.Handle("/*", http.StripPrefix("/", fileServer))
 	return r
 }

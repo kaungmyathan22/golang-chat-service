@@ -3,6 +3,7 @@ package websocket
 
 import (
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -11,16 +12,17 @@ import (
 )
 
 type Hub struct {
-	mu          sync.RWMutex
-	clients     map[*Client]bool
-	rooms       map[string]map[*Client]bool
-	messages    map[string][]Message
-	logger      *zap.Logger
-	register    chan *Client
-	unregister  chan *Client
-	broadcast   chan broadcastRequest
-	stopChan    chan struct{}
-	lastCleanup time.Time
+	mu            sync.RWMutex
+	clients       map[*Client]bool
+	rooms         map[string]map[*Client]bool
+	messages      map[string][]Message
+	logger        *zap.Logger
+	register      chan *Client
+	unregister    chan *Client
+	broadcast     chan broadcastRequest
+	stopChan      chan struct{}
+	lastCleanup   time.Time
+	presenceCache map[string]int
 }
 
 type broadcastRequest struct {
@@ -31,20 +33,55 @@ type broadcastRequest struct {
 
 func NewHub(logger *zap.Logger) *Hub {
 	h := &Hub{
-		clients:    make(map[*Client]bool),
-		rooms:      make(map[string]map[*Client]bool),
-		messages:   make(map[string][]Message),
-		logger:     logger,
-		register:   make(chan *Client),
-		unregister: make(chan *Client),
-		broadcast:  make(chan broadcastRequest),
-		stopChan:   make(chan struct{}),
+		clients:       make(map[*Client]bool),
+		rooms:         make(map[string]map[*Client]bool),
+		messages:      make(map[string][]Message),
+		logger:        logger,
+		register:      make(chan *Client),
+		unregister:    make(chan *Client),
+		broadcast:     make(chan broadcastRequest),
+		stopChan:      make(chan struct{}),
+		presenceCache: make(map[string]int),
 	}
 
 	go h.run()
 	go h.cleanupExpiredRooms()
-
+	go h.presenceSync()
 	return h
+}
+
+// GetActiveUsersCount returns cached presence count (faster than scanning)
+func (h *Hub) GetActiveUsersCount(roomID string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	return h.presenceCache[roomID]
+}
+
+func (h *Hub) presenceSync() {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			h.syncPresenceFromRooms()
+		case <-h.stopChan:
+			return
+		}
+	}
+}
+
+func (h *Hub) syncPresenceFromRooms() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	// Clear cache and rebuild
+	newCache := make(map[string]int)
+	for roomID, clients := range h.rooms {
+		newCache[roomID] = len(clients)
+	}
+	h.presenceCache = newCache
 }
 
 func (h *Hub) Register(client *Client) {
@@ -64,6 +101,7 @@ func (h *Hub) Join(client *Client, roomID string) {
 
 	h.clients[client] = true
 	h.rooms[roomID][client] = true
+	h.presenceCache[roomID]++
 }
 
 func (h *Hub) Leave(client *Client, roomID string) {
@@ -71,11 +109,20 @@ func (h *Hub) Leave(client *Client, roomID string) {
 	defer h.mu.Unlock()
 
 	delete(h.clients, client)
-	if roomClients, exists := h.rooms[roomID]; exists {
-		delete(roomClients, client)
-		if len(roomClients) == 0 {
-			delete(h.rooms, roomID)
-		}
+	roomClients, exists := h.rooms[roomID]
+	if !exists {
+		return
+	}
+	if _, ok := roomClients[client]; !ok {
+		return
+	}
+	delete(roomClients, client)
+	if c := h.presenceCache[roomID]; c > 0 {
+		h.presenceCache[roomID] = c - 1
+	}
+	if len(roomClients) == 0 {
+		delete(h.rooms, roomID)
+		delete(h.presenceCache, roomID)
 	}
 }
 
@@ -198,8 +245,53 @@ func (h *Hub) Stop() {
 	close(h.stopChan)
 }
 
-func (h *Hub) GetActiveUsersCount(roomID string) int {
+func (h *Hub) GetActiveUsers() []*UserPresence {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return len(h.rooms[roomID])
+
+	var users []*UserPresence
+
+	for client := range h.clients {
+		client.mu.RLock()
+		username := client.Username
+		roomID := client.RoomID
+		client.mu.RUnlock()
+
+		users = append(users, &UserPresence{
+			UserID:   client.ID,
+			Username: username,
+			Rooms:    []string{roomID},
+			LastSeen: time.Now(),
+			IsOnline: true,
+		})
+	}
+
+	return users
 }
+
+func (h *Hub) GetUserPresence(userID string) (*UserPresence, error) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	for client := range h.clients {
+		client.mu.RLock()
+		id := client.ID
+		username := client.Username
+		roomID := client.RoomID
+		client.mu.RUnlock()
+
+		if id == userID {
+			return &UserPresence{
+				UserID:   id,
+				Username: username,
+				Rooms:    []string{roomID},
+				LastSeen: time.Now(),
+				IsOnline: true,
+			}, nil
+		}
+	}
+
+	return nil, ErrUserNotFound
+}
+
+var ErrUserNotFound = errors.New("user not found")

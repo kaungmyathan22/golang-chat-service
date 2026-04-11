@@ -9,5 +9,7 @@ FROM alpine:3.20
 WORKDIR /app
 RUN apk add --no-cache ca-certificates
 COPY --from=build /out/server ./server
+COPY migrations ./migrations
+COPY public ./public
 EXPOSE 8080
 ENTRYPOINT ["./server"]
