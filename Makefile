@@ -1,4 +1,7 @@
-.PHONY: run tidy test
+.PHONY: run tidy test deps
+deps:
+	docker compose up -d
+
 run:
 	go run ./cmd/server
 

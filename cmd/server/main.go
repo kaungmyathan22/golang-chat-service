@@ -9,23 +9,27 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kaungmyathan22/golang-chat-service/internal/cache"
 	"github.com/kaungmyathan22/golang-chat-service/internal/config"
 	"github.com/kaungmyathan22/golang-chat-service/internal/database"
-	"github.com/kaungmyathan22/golang-chat-service/internal/cache"
-	"github.com/kaungmyathan22/golang-chat-service/internal/queue"
 	"github.com/kaungmyathan22/golang-chat-service/internal/handler"
 	"github.com/kaungmyathan22/golang-chat-service/internal/observability"
+	"github.com/kaungmyathan22/golang-chat-service/internal/queue"
 	"github.com/kaungmyathan22/golang-chat-service/internal/repository"
 	"github.com/kaungmyathan22/golang-chat-service/internal/service"
+	"github.com/kaungmyathan22/golang-chat-service/internal/websocket"
 	"github.com/kaungmyathan22/golang-chat-service/internal/worker"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
+	"github.com/joho/godotenv"
 	"go.uber.org/zap"
 )
 
 func main() {
+	_ = godotenv.Load()
+
 	cfg := config.DefaultConfig("chat-service")
 
 	logger, err := observability.NewLogger(cfg.Log)
@@ -93,7 +97,12 @@ func main() {
 	)
 	api := handler.NewAPIHandler(svc, logger, metrics)
 
-	router := setupRouter(cfg, logger, metrics, health, api)
+	wsHub := websocket.NewHub(logger)
+	defer wsHub.Stop()
+
+	wsHandler := handler.NewWSHandler(wsHub, logger, metrics)
+
+	router := setupRouter(cfg, logger, metrics, health, api, wsHandler)
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Server.Port),
 		Handler:           router,
@@ -130,6 +139,7 @@ func setupRouter(
 	metrics *observability.Metrics,
 	health *handler.HealthHandler,
 	api *handler.APIHandler,
+	ws *handler.WSHandler,
 ) *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(middleware.RealIP)
@@ -156,7 +166,17 @@ func setupRouter(
 	})
 
 	r.Handle("/metrics", metrics.Handler())
+	r.Route("/ws", func(sr chi.Router) {
+		sr.Use(cors.Handler(cors.Options{
+			AllowedOrigins: cfg.Server.CORS.AllowedOrigins,
+		}))
+		sr.Get("/{room}", ws.ServeHTTP)
+	})
 
+	r.Route("/api/v1/chat", func(chat chi.Router) {
+		chat.Get("/rooms/{room}/history", ws.GetRoomHistory)
+		chat.Get("/rooms/{room}/stats", ws.GetRoomStats)
+	})
 	r.Route("/api/v1", func(ar chi.Router) {
 		ar.Post("/users", api.CreateUser)
 		ar.Get("/users/{id}", api.GetUser)
