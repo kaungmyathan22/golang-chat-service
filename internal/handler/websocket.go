@@ -4,6 +4,7 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -55,7 +56,7 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	client.Username = username
 
-	roomID := chi.URLParam(r, "room")
+	roomID := strings.TrimSpace(chi.URLParam(r, "room"))
 	if roomID == "" {
 		roomID = "general"
 	}
@@ -63,9 +64,11 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	client.AttachHub(h.hub)
 	stop := make(chan struct{})
+	// Join the hub before pumps run so a fast disconnect cannot unregister
+	// before Join runs (which used to leave a ghost client and inflate counts).
+	h.hub.Register(client)
 	go client.ReadPump(stop)
 	go client.WritePump(stop)
-	h.hub.Register(client)
 }
 
 // GetRoomHistory handles GET /api/v1/chat/rooms/{room}/history
@@ -85,7 +88,7 @@ func (h *WSHandler) GetRoomHistory(w http.ResponseWriter, r *http.Request) {
 
 // GetRoomStats handles GET /api/v1/chat/rooms/{room}/stats
 func (h *WSHandler) GetRoomStats(w http.ResponseWriter, r *http.Request) {
-	roomID := chi.URLParam(r, "room")
+	roomID := strings.TrimSpace(chi.URLParam(r, "room"))
 	activeCount := h.hub.GetActiveUsersCount(roomID)
 
 	stats := map[string]interface{}{

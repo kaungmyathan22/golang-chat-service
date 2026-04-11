@@ -3,6 +3,7 @@ package websocket
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 
@@ -71,9 +72,12 @@ func (c *Client) handleMessage(msg MessagePayload) {
 	if c.hub == nil {
 		return
 	}
-	roomID := msg.RoomID
+	roomID := strings.TrimSpace(msg.RoomID)
 	if roomID == "" {
-		roomID = c.RoomID
+		roomID = strings.TrimSpace(c.RoomID)
+	}
+	if roomID == "" {
+		roomID = "general"
 	}
 	username := msg.Username
 	if username == "" {

@@ -4,6 +4,7 @@ package websocket
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,9 +21,8 @@ type Hub struct {
 	register      chan *Client
 	unregister    chan *Client
 	broadcast     chan broadcastRequest
-	stopChan      chan struct{}
-	lastCleanup   time.Time
-	presenceCache map[string]int
+	stopChan    chan struct{}
+	lastCleanup time.Time
 }
 
 type broadcastRequest struct {
@@ -39,49 +39,26 @@ func NewHub(logger *zap.Logger) *Hub {
 		logger:        logger,
 		register:      make(chan *Client),
 		unregister:    make(chan *Client),
-		broadcast:     make(chan broadcastRequest),
-		stopChan:      make(chan struct{}),
-		presenceCache: make(map[string]int),
+		// Buffered so sendOnlineNotification/sendOfflineNotification can call Broadcast
+		// from inside run() without deadlocking on an unbuffered send.
+		broadcast:     make(chan broadcastRequest, 256),
+		stopChan: make(chan struct{}),
 	}
 
 	go h.run()
 	go h.cleanupExpiredRooms()
-	go h.presenceSync()
 	return h
 }
 
-// GetActiveUsersCount returns cached presence count (faster than scanning)
+// GetActiveUsersCount returns clients currently joined to the room (authoritative).
 func (h *Hub) GetActiveUsersCount(roomID string) int {
+	roomID = strings.TrimSpace(roomID)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-
-	return h.presenceCache[roomID]
-}
-
-func (h *Hub) presenceSync() {
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			h.syncPresenceFromRooms()
-		case <-h.stopChan:
-			return
-		}
+	if clients, ok := h.rooms[roomID]; ok {
+		return len(clients)
 	}
-}
-
-func (h *Hub) syncPresenceFromRooms() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	// Clear cache and rebuild
-	newCache := make(map[string]int)
-	for roomID, clients := range h.rooms {
-		newCache[roomID] = len(clients)
-	}
-	h.presenceCache = newCache
+	return 0
 }
 
 func (h *Hub) Register(client *Client) {
@@ -89,6 +66,11 @@ func (h *Hub) Register(client *Client) {
 }
 
 func (h *Hub) Join(client *Client, roomID string) {
+	roomID = strings.TrimSpace(roomID)
+	if roomID == "" {
+		roomID = "general"
+	}
+
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -101,7 +83,6 @@ func (h *Hub) Join(client *Client, roomID string) {
 
 	h.clients[client] = true
 	h.rooms[roomID][client] = true
-	h.presenceCache[roomID]++
 }
 
 func (h *Hub) Leave(client *Client, roomID string) {
@@ -109,24 +90,37 @@ func (h *Hub) Leave(client *Client, roomID string) {
 	defer h.mu.Unlock()
 
 	delete(h.clients, client)
-	roomClients, exists := h.rooms[roomID]
-	if !exists {
-		return
+
+	roomID = strings.TrimSpace(roomID)
+	removeFromRoom := func(rid string) {
+		roomClients, ok := h.rooms[rid]
+		if !ok {
+			return
+		}
+		delete(roomClients, client)
+		if len(roomClients) == 0 {
+			delete(h.rooms, rid)
+		}
 	}
-	if _, ok := roomClients[client]; !ok {
-		return
+
+	if roomID != "" {
+		removeFromRoom(roomID)
 	}
-	delete(roomClients, client)
-	if c := h.presenceCache[roomID]; c > 0 {
-		h.presenceCache[roomID] = c - 1
-	}
-	if len(roomClients) == 0 {
-		delete(h.rooms, roomID)
-		delete(h.presenceCache, roomID)
+
+	// If the client was not in roomID (ordering/race), drop them from whichever room still holds them.
+	for rid, roomClients := range h.rooms {
+		if _, ok := roomClients[client]; ok {
+			removeFromRoom(rid)
+			break
+		}
 	}
 }
 
 func (h *Hub) Broadcast(roomID string, msg Message) {
+	roomID = strings.TrimSpace(roomID)
+	if roomID == "" {
+		roomID = "general"
+	}
 	h.mu.Lock()
 	roomClients := h.rooms[roomID]
 	clients := make([]*Client, 0, len(roomClients))
@@ -154,17 +148,17 @@ func (h *Hub) run() {
 			h.sendOfflineNotification(client)
 
 		case req := <-h.broadcast:
-			h.mu.RLock()
+			payload := h.encodeMessage(req.Msg)
 			for _, client := range req.Clients {
 				select {
-				case client.Send <- h.encodeMessage(req.Msg):
+				case client.Send <- payload:
 				default:
 					close(client.Send)
 				}
 			}
-			h.mu.RUnlock()
-			// Persist message
+			h.mu.Lock()
 			h.messages[req.RoomID] = append(h.messages[req.RoomID], req.Msg)
+			h.mu.Unlock()
 
 		case <-h.stopChan:
 			return

@@ -8,6 +8,6 @@ CREATE TABLE
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW ()
     );
 
-CREATE INDEX idx_messages_room ON messages (room_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_room ON messages (room_id, created_at);
 
-CREATE INDEX idx_messages_created ON messages (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_created ON messages (created_at DESC);
